@@ -1,5 +1,4 @@
 .venv/
-artifacts/
 runs/
 __pycache__/
 *.pyc
