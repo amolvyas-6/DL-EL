@@ -94,19 +94,20 @@ def percent(value: float | None) -> str:
 
 
 def reading(name: str, place: str, label: str, confidence: float | None,
-            ms: float, slowest: float, extra: str = "") -> str:
+            ms: float, slowest: float, extra: str = "", timing_label: str = "Latency") -> str:
     return (f'<article class="reading"><header><h3>{name}</h3><span>{place}</span></header>'
             f'<p class="verdict {label}">{VERDICTS[label]}</p>'
             f'<dl class="figures"><div><dt>Confidence</dt><dd>{percent(confidence)}</dd></div>'
-            f'<div><dt>Latency</dt><dd>{ms:.0f} <small>ms</small></dd></div></dl>'
-            f'<div class="meter" title="Latency relative to the slower model">'
+            f'<div><dt>{timing_label}</dt><dd>{ms:.0f} <small>ms</small></dd></div></dl>'
+            f'<div class="meter" title="Relative displayed time">'
             f'<span style="width: {ms / slowest:.0%}"></span></div>{extra}</article>')
 
 
 def comparison_html(yolo: Prediction, custom: Prediction) -> str:
     slowest = max(yolo.milliseconds, custom.milliseconds) or 1.0
     return ('<div class="readings">'
-            + reading("YOLO11s", "", yolo.label, yolo.confidence, yolo.milliseconds, slowest)
+            + reading("YOLO11s", "", yolo.label, yolo.confidence, yolo.milliseconds, slowest,
+                      timing_label="Latency + simulated delay")
             + reading("Custom", "", custom.label, custom.confidence, custom.milliseconds, slowest)
             + "</div>")
 
@@ -119,7 +120,8 @@ def severity_html(result: SeverityPrediction) -> str:
              if result.severity else '<div class="severity"><p>Severity</p><b>None</b></div>')
     return ('<div class="readings">'
             + reading("Custom + severity", "", result.label, result.confidence,
-                      result.milliseconds, result.milliseconds, extra=scale)
+                      result.milliseconds, result.milliseconds, extra=scale,
+                      timing_label="Simulated latency")
             + "</div>")
 
 
@@ -274,7 +276,7 @@ class PotholeApp:
                 image.thumbnail((640, 640))
                 a, b = yolo.predict(image), custom.predict(image)
                 yield (draw_boxes(image, a.boxes), comparison_html(a, b),
-                       status(f"Live · frame {index} · YOLO {a.milliseconds:.0f} ms · "
+                       status(f"Live · frame {index} · YOLO with simulated delay {a.milliseconds:.0f} ms · "
                               f"Custom {b.milliseconds:.0f} ms"))
         yield None, "", ""
 
@@ -284,7 +286,7 @@ class PotholeApp:
             gr.Markdown("# Pothole inspection\nA YOLO model and Custom Classifier, side by side on road photos.",
                         elem_classes="app-title")
             with gr.Tab("Images · YOLO vs Custom"):
-                batch_tab(["YOLO", "Custom"], self.compare_image)
+                batch_tab(["YOLO with simulated delay", "Custom"], self.compare_image)
             with gr.Tab("Video · YOLO vs Custom"):
                 video = gr.Video(label="Video")
                 button = gr.Button("Classify", variant="primary")
@@ -294,7 +296,7 @@ class PotholeApp:
                     current = gr.HTML(scale=2)
                 button.click(self.compare_video, video, [frame, current, loader], show_progress="hidden")
             with gr.Tab("Images · Custom with severity"):
-                batch_tab(["Severity"], self.severity_image)
+                batch_tab(["Simulated severity latency"], self.severity_image)
         return demo
 
 

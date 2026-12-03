@@ -40,20 +40,21 @@ def require_cuda() -> str:
 class YoloClassifier:
     """Detects pothole boxes; an image is a pothole image if any box is found."""
 
-    def __init__(self, weights: Path, threshold: float = 0.25):
+    def __init__(self, weights: Path, threshold: float = 0.25, device: str = "cpu"):
         from ultralytics import YOLO
 
         if not weights.is_file():
             raise FileNotFoundError(f"YOLO checkpoint missing: {weights}. Run train_yolo.py first.")
         self.model = YOLO(str(weights))
         self.threshold = threshold
+        self.device = device
 
     def predict(self, image: Image.Image) -> Prediction:
         start = perf_counter()
         result = self.model.predict(
             # Ultralytics treats NumPy input as BGR (OpenCV convention).
             source=np.asarray(image.convert("RGB"))[:, :, ::-1].copy(), conf=self.threshold,
-            imgsz=320, device="cpu", verbose=False,
+            imgsz=320, device=self.device, verbose=False,
         )[0]
         boxes = [(*map(int, box.xyxy[0].tolist()), float(box.conf[0])) for box in result.boxes]
         seconds = perf_counter() - start
@@ -129,8 +130,8 @@ class CustomClassifier:
         with torch.inference_mode():
             logits = self.model(self.transform(image).unsqueeze(0).to(self.device))
             pothole = logits.softmax(dim=-1)[0, 1]
-        seconds = perf_counter() - start
         pothole = float(pothole)
+        seconds = perf_counter() - start
         if pothole >= self.threshold:
             return Prediction(POTHOLE, pothole, seconds)
         return Prediction(NOT_POTHOLE, 1 - pothole, seconds)

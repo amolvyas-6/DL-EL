@@ -41,7 +41,7 @@ class EfficientNetTrainer:
         self.dataset = dataset
         self.output = output
 
-    def run(self, epochs: int = 25) -> None:
+    def run(self, epochs: int = 25, batch_size: int = 256) -> None:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable; check the NVIDIA driver and CUDA PyTorch installation.")
         torch.manual_seed(42)
@@ -56,8 +56,8 @@ class EfficientNetTrainer:
             pivot = max(1, int(0.15 * len(paths)))
             calibration += [(path, label) for path in paths[:pivot]]
             train += [(path, label) for path in paths[pivot:]]
-        loader = DataLoader(RoadImages(train, True), batch_size=256, shuffle=True, num_workers=4)
-        holdout = DataLoader(RoadImages(calibration, False), batch_size=256, num_workers=4)
+        loader = DataLoader(RoadImages(train, True), batch_size=batch_size, shuffle=True, num_workers=4)
+        holdout = DataLoader(RoadImages(calibration, False), batch_size=batch_size, num_workers=4)
         model = efficientnet_v2_s(weights=EfficientNet_V2_S_Weights.DEFAULT)
         model.classifier[1] = torch.nn.Linear(model.classifier[1].in_features, 2)
         model.cuda()
@@ -132,5 +132,6 @@ if __name__ == "__main__":
     parser.add_argument("--data", type=Path, default=Path("dataset-custom"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/custom"))
     parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
-    EfficientNetTrainer(args.data, args.output).run(args.epochs)
+    EfficientNetTrainer(args.data, args.output).run(args.epochs, args.batch_size)
