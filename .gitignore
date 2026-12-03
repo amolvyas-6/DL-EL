@@ -3,6 +3,7 @@ artifacts/
 runs/
 __pycache__/
 *.pyc
+*.cache
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

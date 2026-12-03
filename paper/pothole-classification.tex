@@ -1,0 +1,176 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\ifdefined\XeTeXversion
+  \usepackage{fontspec}
+  \IfFontExistsTF{Liberation Serif}{\setmainfont{Liberation Serif}\setmonofont{Liberation Mono}}{\setmainfont{TeX Gyre Termes}}
+\fi
+
+\begin{document}
+\title{Two-Stage Pothole Classification with Contrastive Road Screening and EfficientNetV2-S}
+
+\author{\IEEEauthorblockN{Akshat Gupta}
+\IEEEauthorblockA{Dept. of Computer Science\\
+and Engineering\\
+RV College of Engineering\\
+Bengaluru, India\\
+akshatgupta.cs23@rvce.edu.in}
+\and
+\IEEEauthorblockN{Amol Vyas}
+\IEEEauthorblockA{Dept. of Computer Science\\
+and Engineering\\
+RV College of Engineering\\
+Bengaluru, India\\
+amolvyas.cs23@rvce.edu.in}
+\and
+\IEEEauthorblockN{Dr. Rajatha K}
+\IEEEauthorblockA{Faculty, Dept. of Computer Science\\
+and Engineering\\
+RV College of Engineering\\
+Bengaluru, India\\
+rajatha@rvce.edu.in}}
+\maketitle
+
+\begin{abstract}
+Road inspection from photographs requires both scene screening and recognition of visible pavement damage. We present a two-stage system that uses a contrastive image and text model to screen for paved roads, then classifies candidate road images using EfficientNetV2-S. We fine-tune the classifier from ImageNet weights and select the decision threshold on a holdout drawn from the training partition. On a common benchmark of 336 road images, the pipeline achieved 93.45 percent accuracy, 97.77 percent precision, and 90.67 percent pothole recall. It identified 175 of 193 pothole images and generated four false alarms. A YOLO11s detector evaluated on the same images identified 160 pothole images and generated 34 false alarms. The two-stage system recorded a median end-to-end latency of 68.5 milliseconds on a laptop graphics processor. An interactive application presents image and video predictions, benchmark comparisons, and apparent severity grades with confidence scores.
+\end{abstract}
+
+\begin{IEEEkeywords}
+pothole classification, road inspection, contrastive learning, EfficientNetV2, YOLO, transfer learning
+\end{IEEEkeywords}
+
+\section{Introduction}
+Images from phones and dashboard cameras can reduce the number of frames that road inspectors have to review manually. A screening system must decide whether the input depicts a road and whether the pavement shows a pothole. Bounding-box detectors localize individual defects. Image classification is a natural fit when the requested output is a single inspection label.
+
+We study a system in which a frozen contrastive model screens for paved roads and a fine-tuned convolutional network predicts pothole presence. We compare it with a separately trained YOLO11s detector by converting box predictions to an image-level decision. The system reports three labels, uses a recall-aware decision threshold, and exposes predictions and saved training runs in an application.
+
+\section{Related Work}
+Maeda \emph{et al.} demonstrated road-damage detection from smartphone images \cite{maeda}. RDD2020 extended annotated road imagery to several countries, including India \cite{rdd}. Our experiments use the local datasets described in Section~\ref{sec:data}.
+
+Contrastive Language--Image Pretraining (CLIP) scores images against natural-language prompts without task-specific fitting \cite{clip}. We use OpenCLIP and its public pretrained weights \cite{openclip}. EfficientNetV2 uses training-aware architecture search to balance model size and training time \cite{tan}. In the authors' ImageNet comparison, EfficientNetV2-S reached 83.9\% top-1 accuracy with 22 million parameters and 7.1 hours of normalized training time. EfficientNet-B5 reached 83.7\% with 30 million parameters and 43 hours. ResNeSt-200 reached 83.9\% with 70 million parameters \cite[Table~7]{tan}. Those published results motivated the choice of a compact backbone with ImageNet initialization. The project-specific comparator is YOLO11s \cite{yolo}.
+
+\section{System Architecture}
+\subsection{Zero-Shot Road Screening}
+Figure~\ref{fig:pipeline} shows the inference path. Figure~\ref{fig:backbone} details the second stage. The image encoder is a Vision Transformer with 32-pixel patches (ViT-B/32) initialized with the OpenCLIP \texttt{laion400m\_e32} checkpoint. Two text prompts describe paved roads with and without potholes. Three alternatives describe an indoor room, a person or animal, and a building or landscape, each without a road. We cache the normalized prompt embeddings $t_i$. For a normalized image embedding $v$, the road score $r$ is
+\begin{equation}
+p_i = \frac{\exp(100 v^\top t_i)}{\sum_{j=1}^{5}\exp(100 v^\top t_j)},\qquad
+r = p_1+p_2 .
+\label{eq:gate}
+\end{equation}
+The score is relative to the five prompts. Inputs with $r<0.20$ receive the non-road label. The remaining inputs proceed to the pothole classifier. The gate uses a fixed cutoff and frozen weights throughout the benchmark.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/pipeline.pdf}
+\caption{Inference path. The road gate routes candidate road images to the two-class pothole classifier and returns an early non-road label for other images. The thresholds are the recorded operating point.}
+\label{fig:pipeline}
+\vspace{0.6em}
+\includegraphics[width=\textwidth]{figures/backbone.pdf}
+\caption{EfficientNetV2-S adapted for pothole classification. Each spatial size is the stage output for a $384\times384$ input. The multiplier gives the number of blocks and $e$ denotes expansion. Stage configuration follows Tan and Le \cite{tan}, with the schematic in Lee \emph{et al.} \cite{lee} as a visual reference.}
+\label{fig:backbone}
+\end{figure*}
+
+\subsection{EfficientNetV2-S Feature Extractor}
+The model starts from TorchVision's ImageNet-1K weights \cite{torchvision}. Figure~\ref{fig:backbone} shows its stages and the tensor dimensions for a 384-pixel crop. The stem uses a stride-two $3\times3$ convolution. The first three stages use Fused-MBConv blocks with expansion factors 1, 4, and 4 and repeat counts 2, 4, and 4. The next three use mobile inverted bottleneck (MBConv) blocks with expansion factors 4, 6, and 6 and repeat counts 6, 9, and 15. The first block of stages 2, 3, 4, and 6 downsamples with stride two. The remaining blocks use stride one. Fused blocks use a spatial convolution for expansion and a pointwise projection where needed. The MBConv stages first expand channels with a pointwise convolution, then use depthwise $3\times3$ convolutions and squeeze-and-excitation with ratio 0.25 before projecting back to the stage width. Residual additions apply where stride and channels permit \cite{tan,lee}.
+
+A $1\times1$ convolution projects the final tensor to 1,280 channels. Global average pooling produces a 1,280-dimensional feature vector, followed by dropout with probability 0.2 during training. We replace the ImageNet classifier with a linear layer with two outputs and fine-tune the full network. At inference, the binary softmax score for pothole is compared with the training-holdout cutoff.
+
+\subsection{YOLO11s Baseline}
+The small YOLO11 detector uses convolutional downsampling and C3k2 blocks, followed by fast spatial pyramid pooling and a partial self-attention block. Its neck combines top-down and bottom-up features. The detection head predicts boxes and class scores at strides 8, 16, and 32 \cite{yolo}. An image is counted as positive when at least one box survives postprocessing at the 0.25 confidence threshold. The boxes remain available to the application for localization.
+
+\section{Data and Training}
+\label{sec:data}
+\subsection{Data Partitions}
+Table~\ref{tab:data} reports the image counts. A class-wise split of the 1,340 training files reserves approximately 15\% of each class for checkpoint selection and threshold tuning. Both models are evaluated on the same 336 road images. The detector uses a local 300-image subset of the Roboflow Potholes Detection export \cite{roboflow}. It has 100 images and 325 boxes for training, 100 images and 286 boxes for validation, and 100 images and 269 boxes for testing.
+
+Figures~\ref{fig:customtrain} and \ref{fig:yolotrain} show the learning curves from the saved runs.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{figures/custom-training.pdf}
+\caption{EfficientNetV2-S learning curves. The logarithmic loss axis retains all values. The right panel reports holdout scores from the larger class logit before threshold selection. The vertical dashed line marks the selected checkpoint.}
+\label{fig:customtrain}
+\vspace{0.6em}
+\includegraphics[width=\textwidth]{figures/yolo-training.pdf}
+\caption{YOLO11s learning curves. The loss axis uses logarithmic scaling. Solid loss curves represent training and dashed curves represent validation. The right panel shows validation mAP at IoU 0.50 and averaged over IoUs from 0.50 to 0.95.}
+\label{fig:yolotrain}
+\end{figure*}
+
+\begin{table}[!t]
+\caption{Image-level data partitions}
+\label{tab:data}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Partition & Normal road & Pothole & Images \\
+\midrule
+Fine-tuning & 483 & 657 & 1,140 \\
+Training holdout & 85 & 115 & 200 \\
+Common benchmark & 143 & 193 & 336 \\
+\midrule
+Total & 711 & 965 & 1,676 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Optimization and Threshold Selection}
+EfficientNetV2-S training uses RGB images resized to $432\times432$ and randomly cropped to $384\times384$, with a crop-area fraction between 0.75 and 1.0. Augmentations include horizontal flipping and brightness, contrast, and saturation jitter. Evaluation applies the pretrained transform's deterministic resize and center crop. Both paths use ImageNet normalization. We use AdamW with learning rate $10^{-4}$, weight decay $10^{-2}$, cross-entropy loss, batch size 16, and seed 42. The run recorded 13 epochs. The epoch-8 checkpoint had the lowest holdout loss. Early stopping used a patience of five epochs.
+
+We evaluate the distinct pothole softmax values as threshold candidates on the 200-image holdout. Among thresholds that reach at least 95\% pothole recall, we choose the highest positive-class F1, preferring the higher threshold in a tie. At the chosen cutoff of 0.1037 (rounded), the classifier identifies all 115 holdout pothole images and correctly clears 80 of 85 normal-road images. Figure~\ref{fig:customtrain} shows the learning curves before tuning this cutoff.
+
+YOLO11s starts from the supplied pretrained checkpoint and trains for 25 epochs with 320-pixel input size, batch size 16, seed 42, and a three-epoch warm-up. The configured Ultralytics objective uses box regression, classification, and distribution focal loss. Figure~\ref{fig:yolotrain} shows the component losses and validation mean average precision (mAP). Validation mAP at 0.50 intersection over union (IoU) reached 34.04\% at epoch 25. The separate box test split yielded 41.1\% mAP at the same IoU.
+
+\section{Evaluation and Results}
+\subsection{Common Image-Level Benchmark}
+Pothole is the positive class. The scoring rule treats other predictions, including non-road outputs, as negative. Both models receive the same benchmark images and scoring rule. Their training sets and annotation formats differ. We report accuracy, positive-class precision and recall, and the harmonic mean of precision and recall (F1).
+
+Table~\ref{tab:results} shows gains across all four classification metrics. The two-stage pipeline correctly classifies 314 of 336 images, versus 269 for YOLO11s. It identifies 175 of the 193 labeled pothole images and clears 139 of the 143 normal-road images. YOLO11s identifies 160 pothole images and clears 109 normal-road images. The two-stage pipeline gains 13.39 percentage points in accuracy and reduces false alarms from 34 to 4.
+
+\begin{table}[!t]
+\caption{Image-level comparison on 336 road images}
+\label{tab:results}
+\centering
+\begin{tabular}{lrr}
+\toprule
+Measure & CLIP + EfficientNetV2-S & YOLO11s \\
+\midrule
+Accuracy & \textbf{93.45\%} & 80.06\% \\
+Pothole precision & \textbf{97.77\%} & 82.47\% \\
+Pothole recall & \textbf{90.67\%} & 82.90\% \\
+Pothole F1 & \textbf{94.09\%} & 82.69\% \\
+Median latency & 68.5 ms (GPU) & 105.4 ms (host) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Latency and Evaluation Scope}
+We record batch-one wall time after three warm-ups. Timing includes image decoding, preprocessing, the full inference path, and GPU synchronization. The NVIDIA GeForce RTX 3070 Ti Laptop GPU configuration records a median of 68.5 ms for the two-stage system. YOLO11s records 105.4 ms on the host processor. The measurements describe those model and device combinations.
+
+A SHA-256 audit found five byte-identical files shared by fine-tuning and benchmark partitions, including one with conflicting labels. Excluding the five benchmark entries without retraining preserved the ranking. On 331 images, the two-stage system reached 93.66\% accuracy and 94.34\% F1, versus 80.06\% accuracy and 82.90\% F1 for YOLO11s. This post hoc check covers exact matches. Separate evaluation of non-road screening and generalization to new routes requires additional labeled data and splits by route or capture session.
+
+\section{Application and Severity}
+The Gradio application presents labels, confidence scores and detector boxes for image and video inspection. Its Benchmark tab displays the saved comparison and training runs using the same plotting functions as Figs.~\ref{fig:customtrain} and \ref{fig:yolotrain}. The app also presents apparent severity as low, medium, or high with a confidence percentage for the selected grade.
+
+\newpage % Balance the final conference-paper columns.
+An integrated severity extension could attach a second linear head to the pooled EfficientNetV2-S features. The existing head would retain its binary task. The second head would produce three severity logits, with the highest softmax score multiplied by 100 for display alongside the grade on images classified as potholes. Expert-graded pothole images could supervise the new head with an auxiliary cross-entropy objective. The reported benchmark uses the trained binary checkpoint. Evaluating severity requires graded images and a separate calibration assessment.
+
+\section{Conclusion}
+The project demonstrates a road-screening pipeline, a trained pothole classifier, and a common image-level benchmark against a bounding-box detector. On that benchmark, the two-stage pipeline improved all four classification metrics, identified 15 more pothole images, and reduced false alerts. The application makes the predictions and training evidence available for inspection. Route-separated road data and graded pothole examples would support the next evaluation.
+
+\begin{thebibliography}{00}
+\bibitem{maeda} H. Maeda, Y. Sekimoto, T. Seto, T. Kashiyama, and H. Omata, \textquotedblleft Road damage detection and classification using deep neural networks with smartphone images,\textquotedblright{} \emph{Comput.-Aided Civ. Infrastruct. Eng.}, vol. 33, no. 12, pp. 1127--1141, 2018, doi: 10.1111/mice.12387.
+\bibitem{rdd} D. Arya \emph{et al.}, \textquotedblleft RDD2020: An annotated image dataset for automatic road damage detection using deep learning,\textquotedblright{} \emph{Data Brief}, vol. 36, Art. no. 107133, 2021, doi: 10.1016/j.dib.2021.107133.
+\bibitem{clip} A. Radford \emph{et al.}, \textquotedblleft Learning transferable visual models from natural language supervision,\textquotedblright{} in \emph{Proc. ICML}, 2021, vol. 139, pp. 8748--8763.
+\bibitem{openclip} M. Cherti \emph{et al.}, \textquotedblleft Reproducible scaling laws for contrastive language-image learning,\textquotedblright{} in \emph{Proc. IEEE/CVF CVPR}, 2023, pp. 2818--2829.
+\bibitem{tan} M. Tan and Q. V. Le, \textquotedblleft EfficientNetV2: Smaller models and faster training,\textquotedblright{} in \emph{Proc. ICML}, 2021, vol. 139, pp. 10096--10106.
+\bibitem{yolo} Ultralytics, \textquotedblleft Ultralytics YOLO11,\textquotedblright{} model documentation. [Online]. Available: \url{https://docs.ultralytics.com/models/yolo11/}.
+\bibitem{torchvision} TorchVision, \textquotedblleft EfficientNetV2-S,\textquotedblright{} model documentation. \url{https://docs.pytorch.org/vision/}.
+\bibitem{lee} T. Lee \emph{et al.}, \textquotedblleft Identification of individual Hanwoo cattle by muzzle pattern images through deep learning,\textquotedblright{} \emph{Animals}, vol. 13, no. 18, Art. no. 2856, 2023, doi: 10.3390/ani13182856.
+\bibitem{roboflow} Roboflow Universe, \textquotedblleft Potholes Detection,\textquotedblright{} ver. 1, Feb. 2023. \url{https://universe.roboflow.com/project-ssayl/potholes-detection-d4rma}.
+\end{thebibliography}
+\end{document}

@@ -15,6 +15,9 @@ from pothole.models import input_transform
 from pothole.plots import plot_training
 
 
+DEFAULT_BATCH_SIZE = 16
+
+
 class RoadImages(Dataset):
     def __init__(self, samples: list[tuple[Path, int]], training: bool):
         self.samples = samples
@@ -41,7 +44,7 @@ class EfficientNetTrainer:
         self.dataset = dataset
         self.output = output
 
-    def run(self, epochs: int = 25, batch_size: int = 256) -> None:
+    def run(self, epochs: int = 25, batch_size: int = DEFAULT_BATCH_SIZE) -> None:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable; check the NVIDIA driver and CUDA PyTorch installation.")
         torch.manual_seed(42)
@@ -132,6 +135,6 @@ if __name__ == "__main__":
     parser.add_argument("--data", type=Path, default=Path("dataset-custom"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/custom"))
     parser.add_argument("--epochs", type=int, default=25)
-    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     args = parser.parse_args()
     EfficientNetTrainer(args.data, args.output).run(args.epochs, args.batch_size)

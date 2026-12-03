@@ -40,5 +40,6 @@ The common evaluation uses all 143 normal-road and 193 pothole images in `datase
 
 - **Image · YOLO vs Custom** and **Image · Custom with severity**: upload any number of images (each is compressed to at most 1024 px, JPEG quality 85, before classification), then browse the results with the arrow buttons beside the image. The first tab shows each model's class, confidence (YOLO box score or softmax) and latency; the second shows the class and severity (`low`, `medium`, `high`, or `None` when the image is not a pothole), each with its probability.
 - **Video · YOLO vs Custom**: plays the video at its own speed and shows the current frame's class, confidence and latency per model. If inference is slower than the video, frames are skipped to stay in real time.
+- **Benchmark**: reads the saved comparison and training logs from `artifacts/`. It shows measured image-level scores, device-specific median latencies, and learning curves for both models. Restart the app after updating the artifacts.
 
 Check syntax with `python -m compileall -q train_custom.py pothole app.py benchmark.py`.

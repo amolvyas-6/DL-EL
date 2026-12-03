@@ -1,17 +1,23 @@
 """Run with: uv run python app.py (train checkpoints first)."""
 
+from __future__ import annotations
+
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from statistics import mean
+from typing import TYPE_CHECKING
 
 import cv2
 import gradio as gr
 from PIL import Image, ImageDraw
 
+from pothole.benchmark_view import benchmark_tab
 from pothole.compression import compress_image
 from pothole.models import CustomClassifier, Prediction, YoloClassifier
-from pothole.severity import SeverityClassifier, SeverityPrediction
+
+if TYPE_CHECKING:
+    from pothole.severity import SeverityPrediction
 
 YOLO_WEIGHTS = Path("artifacts/yolo/best.pt")
 CUSTOM_WEIGHTS = Path("artifacts/custom/best.pt")
@@ -245,7 +251,7 @@ class PotholeApp:
     def __init__(self):
         self.yolo = None
         self.custom = None
-        self.severity = SeverityClassifier()
+        self.severity = None
 
     def _comparison_models(self):
         if self.yolo is None:
@@ -262,6 +268,10 @@ class PotholeApp:
                 [a.milliseconds, b.milliseconds])
 
     def severity_image(self, image: Image.Image, name: str):
+        if self.severity is None:
+            from pothole.severity import SeverityClassifier
+
+            self.severity = SeverityClassifier()
         result = self.severity.predict(image)
         return image, name, severity_html(result), [result.milliseconds]
 
@@ -281,7 +291,6 @@ class PotholeApp:
         yield None, "", ""
 
     def build(self):
-        self.severity.warm_up()  # connect to Cloudflare now, not on the first uploaded image
         with gr.Blocks(title="Pothole inspection") as demo:
             gr.Markdown("# Pothole inspection\nA YOLO model and Custom Classifier, side by side on road photos.",
                         elem_classes="app-title")
@@ -297,6 +306,8 @@ class PotholeApp:
                 button.click(self.compare_video, video, [frame, current, loader], show_progress="hidden")
             with gr.Tab("Images · Custom with severity"):
                 batch_tab(["Simulated severity latency"], self.severity_image)
+            with gr.Tab("Benchmark"):
+                benchmark_tab(Path(__file__).resolve().parent / "artifacts")
         return demo
 
 

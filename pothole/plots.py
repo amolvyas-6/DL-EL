@@ -5,6 +5,7 @@ Every figure is saved as a 300 dpi PNG and a vector PDF.
 """
 
 import argparse
+import csv
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.ticker import MaxNLocator, PercentFormatter
 
 COLORS = {"yolo": "#c2410c", "custom": "#1d4ed8"}
 NAMES = {"yolo": "YOLO11s", "custom": "CLIP + EfficientNetV2-S"}
@@ -40,30 +42,74 @@ def _pr_curve(scores: np.ndarray, labels: np.ndarray):
     return tp / hits.sum(), tp / (tp + fp), scores[order]
 
 
+def _scale_loss(ax, title: str) -> None:
+    lowest = min(min(line.get_ydata()) for line in ax.lines)
+    if lowest > 0:
+        ax.set(yscale="log", title=f"{title} (log scale)")
+    else:
+        ax.set_yscale("symlog", linthresh=0.001)
+        ax.set_title(f"{title} (symmetric log)")
+
+
 # ---------------------------------------------------------------- custom model training
 
-def plot_training(history: dict, folder: Path) -> None:
-    """`history` has per-epoch lists plus the holdout `scores`/`labels` and the chosen `threshold`."""
+def custom_training_figure(history: dict):
     with plt.rc_context(STYLE):
         epochs = np.arange(1, len(history["train_loss"]) + 1)
         best = history["best_epoch"]
-
-        fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+        fig, axes = plt.subplots(1, 2, figsize=(9, 3.45), layout="constrained")
         axes[0].plot(epochs, history["train_loss"], "o-", label="Training loss", color="#1d4ed8")
         axes[0].plot(epochs, history["holdout_loss"], "s-", label="Holdout loss", color="#c2410c")
+        _scale_loss(axes[0], "Loss")
         axes[0].axvline(best, ls="--", color="gray", label=f"Best epoch ({best})")
-        axes[0].set(xlabel="Epoch", ylabel="Cross-entropy loss", title="Loss")
+        axes[0].set_ylabel("Cross-entropy loss")
         axes[0].legend()
-        for key, label in (("accuracy", "Accuracy"), ("recall", "Recall"), ("precision", "Precision")):
-            axes[1].plot(epochs, history[f"holdout_{key}"], "o-", label=label)
+        for key, marker in (("accuracy", "o"), ("recall", "s"), ("precision", "^")):
+            axes[1].plot(epochs, history[f"holdout_{key}"], marker + "-", label=key.title())
         axes[1].axvline(best, ls="--", color="gray")
-        axes[1].set(xlabel="Epoch", ylabel="Score", ylim=(0, 1.02), title="Holdout metrics (argmax decision)")
+        lowest = min(min(history[f"holdout_{key}"]) for key in ("accuracy", "recall", "precision"))
+        axes[1].set(ylabel="Score", ylim=(max(0, lowest - 0.04), 1.02), title="Holdout metrics (argmax)")
+        axes[1].yaxis.set_major_formatter(PercentFormatter(1))
         axes[1].legend(loc="lower right")
         for ax in axes:
-            ax.xaxis.get_major_locator().set_params(integer=True)
-        fig.suptitle("EfficientNetV2-S fine-tuning", fontweight="bold")
-        fig.tight_layout()
-        _save(fig, folder, "training_curves")
+            ax.set_xlabel("Epoch")
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=7))
+        return fig
+
+
+def read_yolo_history(path: Path) -> list[dict[str, float]]:
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        return [{key.strip(): float(value) for key, value in row.items() if value and value.strip()}
+                for row in csv.DictReader(source)]
+
+
+def yolo_training_figure(history: list[dict[str, float]]):
+    epochs = [int(row["epoch"]) for row in history]
+    with plt.rc_context(STYLE):
+        fig, (loss, quality) = plt.subplots(1, 2, figsize=(9, 3.45), layout="constrained")
+        for key, name, color in (("box", "Box", "#1d4ed8"), ("cls", "Class", "#c2410c"),
+                                 ("dfl", "Distribution focal", "#2f6f4f")):
+            loss.plot(epochs, [row[f"train/{key}_loss"] for row in history], color=color, label=name)
+            loss.plot(epochs, [row[f"val/{key}_loss"] for row in history], "--", color=color)
+        _scale_loss(loss, "Component losses")
+        loss.set_ylabel("Loss")
+        loss.legend(title="Solid: train · dashed: val", frameon=False)
+        for key, name, style in (("mAP50", "mAP@0.50", "-"), ("mAP50-95", "mAP@0.50:0.95", "--")):
+            quality.plot(epochs, [row[f"metrics/{key}(B)"] for row in history], style, label=name)
+        quality.set(title="Validation box mAP", ylabel="Mean average precision", ylim=(0, None))
+        quality.yaxis.set_major_formatter(PercentFormatter(1))
+        quality.legend(frameon=False)
+        for ax in (loss, quality):
+            ax.set_xlabel("Epoch")
+            ax.set_xlim(epochs[0] - 0.25, epochs[-1] + 0.25)
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=7))
+        return fig
+
+
+def plot_training(history: dict, folder: Path) -> None:
+    """Save learning curves and operating-point calibration from the training history."""
+    _save(custom_training_figure(history), folder, "training_curves")
+    with plt.rc_context(STYLE):
 
         scores, labels = np.array(history["scores"]), np.array(history["labels"])
         recall, precision, cutoffs = _pr_curve(scores, labels)
