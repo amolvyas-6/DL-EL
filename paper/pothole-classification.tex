@@ -12,6 +12,7 @@
 \fi
 
 \begin{document}
+\raggedbottom
 \title{Two-Stage Pothole Classification with Contrastive Road Screening and EfficientNetV2-S}
 
 \author{\IEEEauthorblockN{Akshat Gupta}
@@ -37,7 +38,7 @@ rajatha@rvce.edu.in}}
 \maketitle
 
 \begin{abstract}
-Road inspection from photographs requires both scene screening and recognition of visible pavement damage. We present a two-stage system that uses a contrastive image and text model to screen for paved roads, then classifies candidate road images using EfficientNetV2-S. We fine-tune the classifier from ImageNet weights and select the decision threshold on a holdout drawn from the training partition. On a common benchmark of 336 road images, the pipeline achieved 93.45 percent accuracy, 97.77 percent precision, and 90.67 percent pothole recall. It identified 175 of 193 pothole images and generated four false alarms. A YOLO11s detector evaluated on the same images identified 160 pothole images and generated 34 false alarms. The two-stage system recorded a median end-to-end latency of 68.5 milliseconds on a laptop graphics processor. An interactive application presents image and video predictions, benchmark comparisons, and apparent severity grades with confidence scores.
+Automated classification of road images can help prioritize potential pavement defects for manual inspection. We evaluate a two-stage pipeline that uses a frozen contrastive vision--language model to screen for paved roads and a fine-tuned EfficientNetV2-S classifier to identify images containing potholes. On a common benchmark of 336 road images, the pipeline achieved 93.45\% accuracy, 97.77\% pothole precision, 90.67\% pothole recall, and 94.09\% pothole F1. A separately trained YOLO11s baseline achieved 80.06\% accuracy and 82.69\% pothole F1 under the same image-level scoring rule. The pipeline recorded a median end-to-end latency of 68.5~ms on a laptop GPU. Low illumination, particularly in nighttime images, limited its reliability in qualitative use.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -45,16 +46,40 @@ pothole classification, road inspection, contrastive learning, EfficientNetV2, Y
 \end{IEEEkeywords}
 
 \section{Introduction}
-Images from phones and dashboard cameras can reduce the number of frames that road inspectors have to review manually. A screening system must decide whether the input depicts a road and whether the pavement shows a pothole. Bounding-box detectors localize individual defects. Image classification is a natural fit when the requested output is a single inspection label.
+Smartphone and dashboard-camera imagery offers a practical means of collecting visual evidence for pavement inspection \cite{maeda,rdd}. A large image collection can still require substantial manual review, particularly when many frames show intact pavement or contain little relevant road surface. An image-level screening system can direct an inspector's attention to frames that are likely to contain visible damage. In this setting, a missed detection leaves a potential defect unflagged, while a false positive adds a frame to the review queue. The value of the screening system therefore depends on its ability to recover pothole images while keeping the number of false alerts manageable.
 
-We study a system in which a frozen contrastive model screens for paved roads and a fine-tuned convolutional network predicts pothole presence. We compare it with a separately trained YOLO11s detector by converting box predictions to an image-level decision. The system reports three labels, uses a recall-aware decision threshold, and exposes predictions and saved training runs in an application.
+Recognizing a pothole from a full road image poses two distinct problems. First, the system must establish that the scene depicts a paved road. Second, it must recognize a defect whose size and appearance can vary with the camera viewpoint and distance. A nearby pothole may occupy a substantial portion of the frame, whereas a distant one may occupy only a small region. Shadows, surface repairs, and wet patches can complicate interpretation, and poor illumination can make the boundaries of a genuine defect difficult to distinguish. Nighttime imagery is particularly challenging because the visible pavement can partly fall outside the illuminated portion of the frame. These conditions motivate examining which images the model misses alongside its aggregate classification scores.
+
+We formulate the task as image-level screening with three possible outputs (non-road, normal road, and pothole). The proposed pipeline first uses a frozen OpenCLIP model to assess whether an image shows a paved road \cite{clip,openclip}. The text prompts represent paved-road scenes and several common alternatives. This design establishes a scene-relevance check even though the available classification data contain only road images. A fine-tuned EfficientNetV2-S model then estimates pothole presence for inputs that pass the road gate \cite{tan}. Separating the decisions allows the pothole classifier to specialize in pavement appearance. It also introduces a specific failure mode because a genuine road image rejected at the first stage cannot be recovered downstream.
+
+The second-stage threshold determines how readily the pipeline flags a candidate road image as containing a pothole. A more permissive threshold can recover positives that receive modest scores, with a potential increase in false alerts. We select the threshold on a holdout drawn from the training partition by maximizing positive-class F1 among thresholds that meet a specified recall target. The recall constraint reflects the cost of overlooking defects in an inspection workflow. The common benchmark then measures how well the selected operating point transfers to the evaluation images, including whether the holdout recall target is maintained.
+
+For the image-level comparison, we use YOLO11s, an established object detection architecture trained separately with pothole bounding boxes \cite{yolo}. Its box predictions provide a way to derive an image-level decision. We assign an image a positive label when the detector retains at least one pothole box, allowing both systems to be scored on the same 336 road images. The comparison addresses how many pothole images each system recovers and how many normal-road images it flags in error. We also report end-to-end latency for the tested model and device configurations and examine failure cases. Together, these analyses describe the performance of the complete systems under the study conditions and identify cases that require further evaluation, including poorly lit scenes.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/pipeline.pdf}
+\caption{Two-stage inference pipeline. The road gate routes candidate road images to the binary pothole classifier and assigns the remaining images a non-road label. Thresholds correspond to the evaluated configuration.}
+\label{fig:pipeline}
+\vspace{0.6em}
+\includegraphics[width=0.86\textwidth]{figures/backbone.pdf}
+\caption{EfficientNetV2-S adapted for pothole classification. Each spatial size is the stage output for a $384\times384$ input. The multiplier gives the number of blocks and $e$ denotes expansion. Stage configuration follows Tan and Le \cite{tan}, with the schematic in Lee \emph{et al.} \cite{lee} as a visual reference.}
+\label{fig:backbone}
+\end{figure*}
+
+\begin{samepage}
+Section~\ref{sec:related} reviews prior work on road-damage detection, vision--language pretraining, and efficient image classification. Section~\ref{sec:architecture} describes the two-stage pipeline and the YOLO11s baseline. Section~\ref{sec:data} details the datasets, training procedures, and threshold selection. Section~\ref{sec:results} presents the benchmark results and discusses failure cases, including low-light imagery, and limits on their interpretation. Section~\ref{sec:application} describes the inspection interface and apparent severity estimates. Section~\ref{sec:conclusion} summarizes the findings and priorities for further evaluation.
+\par
+\end{samepage}
 
 \section{Related Work}
-Maeda \emph{et al.} demonstrated road-damage detection from smartphone images \cite{maeda}. RDD2020 extended annotated road imagery to several countries, including India \cite{rdd}. Our experiments use the local datasets described in Section~\ref{sec:data}.
+\label{sec:related}
+Maeda \emph{et al.} demonstrated deep-learning-based road-damage detection from smartphone images \cite{maeda}. RDD2020 extended annotated road imagery to several countries, including India \cite{rdd}. These studies motivate camera-based pavement inspection. Section~\ref{sec:data} describes the datasets used in the present evaluation.
 
-Contrastive Language--Image Pretraining (CLIP) scores images against natural-language prompts without task-specific fitting \cite{clip}. We use OpenCLIP and its public pretrained weights \cite{openclip}. EfficientNetV2 uses training-aware architecture search to balance model size and training time \cite{tan}. In the authors' ImageNet comparison, EfficientNetV2-S reached 83.9\% top-1 accuracy with 22 million parameters and 7.1 hours of normalized training time. EfficientNet-B5 reached 83.7\% with 30 million parameters and 43 hours. ResNeSt-200 reached 83.9\% with 70 million parameters \cite[Table~7]{tan}. Those published results motivated the choice of a compact backbone with ImageNet initialization. The project-specific comparator is YOLO11s \cite{yolo}.
+Contrastive Language--Image Pretraining (CLIP) supports zero-shot classification by comparing images with natural-language prompts \cite{clip}. We use publicly available OpenCLIP weights for road screening \cite{openclip}. EfficientNetV2 uses training-aware architecture search to balance model size and training time \cite{tan}. In the published ImageNet comparison, EfficientNetV2-S achieved 83.9\% top-1 accuracy with 22 million parameters. EfficientNet-B5 achieved 83.7\% with 30 million parameters, and ResNeSt-200 achieved 83.9\% with 70 million parameters \cite[Table~7]{tan}. These results motivate our choice of an ImageNet-pretrained backbone. We use YOLO11s as the object detection baseline for the pothole benchmark \cite{yolo}.
 
 \section{System Architecture}
+\label{sec:architecture}
 \subsection{Zero-Shot Road Screening}
 Figure~\ref{fig:pipeline} shows the inference path. Figure~\ref{fig:backbone} details the second stage. The image encoder is a Vision Transformer with 32-pixel patches (ViT-B/32) initialized with the OpenCLIP \texttt{laion400m\_e32} checkpoint. Two text prompts describe paved roads with and without potholes. Three alternatives describe an indoor room, a person or animal, and a building or landscape, each without a road. We cache the normalized prompt embeddings $t_i$. For a normalized image embedding $v$, the road score $r$ is
 \begin{equation}
@@ -66,13 +91,13 @@ The score is relative to the five prompts. Inputs with $r<0.20$ receive the non-
 
 \begin{figure*}[!t]
 \centering
-\includegraphics[width=\textwidth]{figures/pipeline.pdf}
-\caption{Inference path. The road gate routes candidate road images to the two-class pothole classifier and returns an early non-road label for other images. The thresholds are the recorded operating point.}
-\label{fig:pipeline}
+\includegraphics[width=0.86\textwidth]{figures/custom-training.pdf}
+\caption{EfficientNetV2-S training and holdout loss (logarithmic scale) and holdout classification metrics. The metrics use the class with the largest logit, before threshold selection. The vertical dashed line marks the selected checkpoint.}
+\label{fig:customtrain}
 \vspace{0.6em}
-\includegraphics[width=\textwidth]{figures/backbone.pdf}
-\caption{EfficientNetV2-S adapted for pothole classification. Each spatial size is the stage output for a $384\times384$ input. The multiplier gives the number of blocks and $e$ denotes expansion. Stage configuration follows Tan and Le \cite{tan}, with the schematic in Lee \emph{et al.} \cite{lee} as a visual reference.}
-\label{fig:backbone}
+\includegraphics[width=0.86\textwidth]{figures/yolo-training.pdf}
+\caption{YOLO11s learning curves. The loss axis uses logarithmic scaling. Solid loss curves represent training and dashed curves represent validation. The right panel shows validation mAP at IoU 0.50 and averaged over IoUs from 0.50 to 0.95.}
+\label{fig:yolotrain}
 \end{figure*}
 
 \subsection{EfficientNetV2-S Feature Extractor}
@@ -81,25 +106,12 @@ The model starts from TorchVision's ImageNet-1K weights \cite{torchvision}. Figu
 A $1\times1$ convolution projects the final tensor to 1,280 channels. Global average pooling produces a 1,280-dimensional feature vector, followed by dropout with probability 0.2 during training. We replace the ImageNet classifier with a linear layer with two outputs and fine-tune the full network. At inference, the binary softmax score for pothole is compared with the training-holdout cutoff.
 
 \subsection{YOLO11s Baseline}
-The small YOLO11 detector uses convolutional downsampling and C3k2 blocks, followed by fast spatial pyramid pooling and a partial self-attention block. Its neck combines top-down and bottom-up features. The detection head predicts boxes and class scores at strides 8, 16, and 32 \cite{yolo}. An image is counted as positive when at least one box survives postprocessing at the 0.25 confidence threshold. The boxes remain available to the application for localization.
+The small YOLO11 detector uses convolutional downsampling and C3k2 blocks, followed by fast spatial pyramid pooling and a partial self-attention block. Its neck combines top-down and bottom-up features. The detection head predicts boxes and class scores at strides 8, 16, and 32 \cite{yolo}. We assign a positive image-level prediction when at least one pothole box survives postprocessing at the 0.25 confidence threshold.
 
 \section{Data and Training}
 \label{sec:data}
 \subsection{Data Partitions}
-Table~\ref{tab:data} reports the image counts. A class-wise split of the 1,340 training files reserves approximately 15\% of each class for checkpoint selection and threshold tuning. Both models are evaluated on the same 336 road images. The detector uses a local 300-image subset of the Roboflow Potholes Detection export \cite{roboflow}. It has 100 images and 325 boxes for training, 100 images and 286 boxes for validation, and 100 images and 269 boxes for testing.
-
-Figures~\ref{fig:customtrain} and \ref{fig:yolotrain} show the learning curves from the saved runs.
-
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=\textwidth]{figures/custom-training.pdf}
-\caption{EfficientNetV2-S learning curves. The logarithmic loss axis retains all values. The right panel reports holdout scores from the larger class logit before threshold selection. The vertical dashed line marks the selected checkpoint.}
-\label{fig:customtrain}
-\vspace{0.6em}
-\includegraphics[width=\textwidth]{figures/yolo-training.pdf}
-\caption{YOLO11s learning curves. The loss axis uses logarithmic scaling. Solid loss curves represent training and dashed curves represent validation. The right panel shows validation mAP at IoU 0.50 and averaged over IoUs from 0.50 to 0.95.}
-\label{fig:yolotrain}
-\end{figure*}
+Table~\ref{tab:data} reports the image counts. A stratified split of the 1,340 training files reserves approximately 15\% of each class for checkpoint selection and threshold tuning. Both models are evaluated on the same 336 road images. The detector uses a local 300-image subset of the Roboflow Potholes Detection export \cite{roboflow}. It has 100 images and 325 boxes for training, 100 images and 286 boxes for validation, and 100 images and 269 boxes for testing. Figures~\ref{fig:customtrain} and \ref{fig:yolotrain} show the learning curves for the classifier and detector, respectively.
 
 \begin{table}[!t]
 \caption{Image-level data partitions}
@@ -123,13 +135,16 @@ EfficientNetV2-S training uses RGB images resized to $432\times432$ and randomly
 
 We evaluate the distinct pothole softmax values as threshold candidates on the 200-image holdout. Among thresholds that reach at least 95\% pothole recall, we choose the highest positive-class F1, preferring the higher threshold in a tie. At the chosen cutoff of 0.1037 (rounded), the classifier identifies all 115 holdout pothole images and correctly clears 80 of 85 normal-road images. Figure~\ref{fig:customtrain} shows the learning curves before tuning this cutoff.
 
-YOLO11s starts from the supplied pretrained checkpoint and trains for 25 epochs with 320-pixel input size, batch size 16, seed 42, and a three-epoch warm-up. The configured Ultralytics objective uses box regression, classification, and distribution focal loss. Figure~\ref{fig:yolotrain} shows the component losses and validation mean average precision (mAP). Validation mAP at 0.50 intersection over union (IoU) reached 34.04\% at epoch 25. The separate box test split yielded 41.1\% mAP at the same IoU.
+We train YOLO11s from pretrained weights for 25 epochs with a 320-pixel input size, batch size 16, seed 42, and a three-epoch warm-up. The Ultralytics objective combines box regression, classification, and distribution focal losses.
 
-\section{Evaluation and Results}
+\section{Results and Discussion}
+\label{sec:results}
 \subsection{Common Image-Level Benchmark}
-Pothole is the positive class. The scoring rule treats other predictions, including non-road outputs, as negative. Both models receive the same benchmark images and scoring rule. Their training sets and annotation formats differ. We report accuracy, positive-class precision and recall, and the harmonic mean of precision and recall (F1).
+We define pothole as the positive class and count both normal-road and non-road predictions as negative. We report accuracy, pothole precision and recall, and their harmonic mean (F1).
 
-Table~\ref{tab:results} shows gains across all four classification metrics. The two-stage pipeline correctly classifies 314 of 336 images, versus 269 for YOLO11s. It identifies 175 of the 193 labeled pothole images and clears 139 of the 143 normal-road images. YOLO11s identifies 160 pothole images and clears 109 normal-road images. The two-stage pipeline gains 13.39 percentage points in accuracy and reduces false alarms from 34 to 4.
+As shown in Table~\ref{tab:results}, the two-stage pipeline correctly classified 314 of 336 images, compared with 269 for YOLO11s, an improvement of 13.39 percentage points in accuracy. It detected 175 of 193 pothole images and produced four false positives. YOLO11s detected 160 pothole images and produced 34 false positives. The pipeline therefore flagged 15 additional pothole images while generating 30 fewer false alarms. It still missed 18 pothole images, and benchmark recall fell below the 95\% target used during holdout threshold selection.
+
+On the separate bounding-box dataset, YOLO11s reached 34.04\% validation mAP at an intersection-over-union threshold of 0.50 (Fig.~\ref{fig:yolotrain}) and 41.1\% mAP at the same threshold on the box test split. YOLO11s can localize individual potholes with its predicted boxes. The common benchmark measures image-level recognition, the task shared by both systems.
 
 \begin{table}[!t]
 \caption{Image-level comparison on 336 road images}
@@ -143,25 +158,33 @@ Accuracy & \textbf{93.45\%} & 80.06\% \\
 Pothole precision & \textbf{97.77\%} & 82.47\% \\
 Pothole recall & \textbf{90.67\%} & 82.90\% \\
 Pothole F1 & \textbf{94.09\%} & 82.69\% \\
-Median latency & 68.5 ms (GPU) & 105.4 ms (host) \\
+Median latency & 68.5 ms (GPU) & 105.4 ms (CPU) \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Latency and Evaluation Scope}
-We record batch-one wall time after three warm-ups. Timing includes image decoding, preprocessing, the full inference path, and GPU synchronization. The NVIDIA GeForce RTX 3070 Ti Laptop GPU configuration records a median of 68.5 ms for the two-stage system. YOLO11s records 105.4 ms on the host processor. The measurements describe those model and device combinations.
+\subsection{Inference Latency}
+We record batch-one wall time after three warm-up predictions. Timing includes image decoding, preprocessing, the full inference path, and GPU synchronization where applicable. The two-stage pipeline recorded a median latency of 68.5~ms and a 95th-percentile latency of 121.6~ms on an NVIDIA GeForce RTX 3070 Ti Laptop GPU. YOLO11s recorded 105.4~ms and 117.6~ms, respectively, on the CPU. The lower median for the two-stage pipeline describes the tested configurations. An architecture-level speed comparison would require matched hardware.
 
-A SHA-256 audit found five byte-identical files shared by fine-tuning and benchmark partitions, including one with conflicting labels. Excluding the five benchmark entries without retraining preserved the ranking. On 331 images, the two-stage system reached 93.66\% accuracy and 94.34\% F1, versus 80.06\% accuracy and 82.90\% F1 for YOLO11s. This post hoc check covers exact matches. Separate evaluation of non-road screening and generalization to new routes requires additional labeled data and splits by route or capture session.
+\subsection{Failure Cases and Limitations}
+In qualitative use, the pipeline was more reliable when the pavement and pothole boundaries were clearly illuminated. Poorly lit images, particularly nighttime road scenes, yielded unreliable classifications. Low contrast can obscure both the road surface and the edges of a pothole. Review of benchmark false negatives also revealed difficult daytime scenes, including distant defects and areas of pavement in deep shadow. Because the benchmark lacks illumination labels, the aggregate metrics provide no estimate of nighttime recall. A test set with lighting annotations would allow recall and false-positive rates to be reported separately for day and night.
 
+Errors can originate in either stage. When the road gate rejects a genuine road image, the pothole classifier receives no input. The benchmark contains only road images and therefore cannot measure how effectively the gate rejects unrelated scenes. Evaluating labeled non-road images and comparing EfficientNetV2-S with and without the gate would help isolate the contribution and failure modes of road screening. The proposed pipeline assigns one label per image. Applications that require the location or count of individual potholes would need a localization stage. The two evaluated systems also differ in training data, supervision, and operating thresholds, so the observed performance gap applies to the complete configurations.
+
+A SHA-256 audit found five byte-identical files shared by fine-tuning and benchmark partitions, including one with conflicting labels. Excluding the five benchmark entries without retraining preserved the ranking. On 331 images, the two-stage pipeline reached 93.66\% accuracy and 94.34\% F1, versus 80.06\% accuracy and 82.90\% F1 for YOLO11s. This sensitivity analysis covers byte-identical files. Evaluating generalization requires checking for near duplicates and partitioning images by route or capture session before training.
+
+\newpage % Start the final page at a section boundary.
 \section{Application and Severity}
-The Gradio application presents labels, confidence scores and detector boxes for image and video inspection. Its Benchmark tab displays the saved comparison and training runs using the same plotting functions as Figs.~\ref{fig:customtrain} and \ref{fig:yolotrain}. The app also presents apparent severity as low, medium, or high with a confidence percentage for the selected grade.
+\label{sec:application}
+The Gradio interface displays image and video predictions, model scores, and YOLO11s bounding boxes. It also provides access to the benchmark results and training curves. A separate vision--language inference path assigns pothole images an apparent severity grade (low, medium, or high) and displays the associated model score. These grades describe visual appearance. The application has no physical depth measurement or reference severity labels.
 
-\newpage % Balance the final conference-paper columns.
-An integrated severity extension could attach a second linear head to the pooled EfficientNetV2-S features. The existing head would retain its binary task. The second head would produce three severity logits, with the highest softmax score multiplied by 100 for display alongside the grade on images classified as potholes. Expert-graded pothole images could supervise the new head with an auxiliary cross-entropy objective. The reported benchmark uses the trained binary checkpoint. Evaluating severity requires graded images and a separate calibration assessment.
+An extension could train a second head on the pooled EfficientNetV2-S features using expert-graded pothole images. Severity evaluation would require reference grades to assess agreement and score calibration.
 
 \section{Conclusion}
-The project demonstrates a road-screening pipeline, a trained pothole classifier, and a common image-level benchmark against a bounding-box detector. On that benchmark, the two-stage pipeline improved all four classification metrics, identified 15 more pothole images, and reduced false alerts. The application makes the predictions and training evidence available for inspection. Route-separated road data and graded pothole examples would support the next evaluation.
+\label{sec:conclusion}
+We evaluated a two-stage pothole screening pipeline that combines zero-shot road recognition with a fine-tuned EfficientNetV2-S classifier. On the common road-image benchmark, the pipeline achieved 94.09\% pothole F1 compared with 82.69\% for the YOLO11s baseline. Its higher recall and lower false-positive count support its use for prioritizing images resembling those evaluated. Qualitative nighttime failures and the absence of illumination-stratified metrics limit the evidence for use under low-light conditions. Further evaluation should use route-separated data, labeled nighttime and non-road imagery, and controlled comparisons that isolate the effect of the road gate.
 
+\newpage % Begin the references in the second column of the final page.
 \begin{thebibliography}{00}
 \bibitem{maeda} H. Maeda, Y. Sekimoto, T. Seto, T. Kashiyama, and H. Omata, \textquotedblleft Road damage detection and classification using deep neural networks with smartphone images,\textquotedblright{} \emph{Comput.-Aided Civ. Infrastruct. Eng.}, vol. 33, no. 12, pp. 1127--1141, 2018, doi: 10.1111/mice.12387.
 \bibitem{rdd} D. Arya \emph{et al.}, \textquotedblleft RDD2020: An annotated image dataset for automatic road damage detection using deep learning,\textquotedblright{} \emph{Data Brief}, vol. 36, Art. no. 107133, 2021, doi: 10.1016/j.dib.2021.107133.
